@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { Transaction, Category, MerchantRule, MonthlyBalance, BudgetConfig, CategoryMacroMapping } from '@/lib/types'
 import { ensureRecurringTransactions } from '@/lib/generateRecurring'
-import { Settings, LogOut, Upload, FileText, Smartphone, ChevronLeft, ChevronRight, Edit2, Filter } from 'lucide-react'
+import { Settings, LogOut, Upload, FileText, Smartphone, ChevronLeft, ChevronRight, Edit2, Filter, BarChart3 } from 'lucide-react'
 
 // Components
 import BottomNav from './components/BottomNav'
@@ -14,6 +14,7 @@ import CategoryPieChart from './components/CategoryPieChart'
 import TransactionItem from './components/TransactionItem'
 import AddTransactionModal from './components/AddTransactionModal'
 import BulkCategoryModal from './components/BulkCategoryModal'
+import StatsView from './components/StatsView'
 
 // Legacy Components (kept for Account/Settings tab)
 import CategoryManager from './components/CategoryManager'
@@ -24,7 +25,7 @@ import EditTransactionModal from './components/EditTransactionModal'
 import BudgetManager from './components/BudgetManager'
 import BudgetOverview from './components/BudgetOverview'
 
-type Tab = 'home' | 'transactions' | 'recurring' | 'account'
+type Tab = 'home' | 'transactions' | 'recurring' | 'account' | 'stats'
 
 // Supabase restituisce al massimo 1000 righe per richiesta: scarica le transazioni a pagine
 const PAGE_SIZE = 1000
@@ -154,6 +155,18 @@ export default function Home() {
         income={totalIncome}
         expense={totalExpense}
       />
+
+      <button
+        onClick={() => { setActiveTab('stats'); window.scrollTo(0, 0) }}
+        className="w-full flex items-center gap-3 bg-slate-900/50 hover:bg-slate-800 rounded-2xl border border-slate-800 p-4 text-left transition-colors"
+      >
+        <BarChart3 size={20} className="text-emerald-400 shrink-0" />
+        <span className="flex-1">
+          <span className="block text-sm font-semibold text-slate-200">Statistiche</span>
+          <span className="block text-xs text-slate-400">Il tuo anno, categoria per categoria</span>
+        </span>
+        <ChevronRight size={16} className="text-slate-500" />
+      </button>
 
       <CategoryPieChart
         transactions={filteredTransactions}
@@ -447,12 +460,22 @@ export default function Home() {
         {activeTab === 'transactions' && renderTransactions()}
         {activeTab === 'recurring' && renderRecurring()}
         {activeTab === 'account' && renderAccount()}
+        {activeTab === 'stats' && (
+          <StatsView
+            transactions={transactions}
+            categories={categories}
+            budgetConfigs={budgetConfigs}
+            categoryMappings={categoryMappings}
+            onBack={() => setActiveTab('home')}
+            onTransactionClick={setTransactionToEdit}
+          />
+        )}
 
       </div>
 
       {/* Modals */}
       <BottomNav
-        activeTab={activeTab}
+        activeTab={activeTab === 'stats' ? 'home' : activeTab}
         onTabChange={setActiveTab}
         onAddClick={() => setIsAddModalOpen(true)}
       />
