@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Montserrat, Geist_Mono } from "next/font/google";
+import AuthGate from "./components/AuthGate";
 import "./globals.css";
 
 const montserrat = Montserrat({
@@ -52,7 +53,7 @@ export default function RootLayout({
             `,
           }}
         />
-        {children}
+        <AuthGate>{children}</AuthGate>
       </body>
     </html>
   );

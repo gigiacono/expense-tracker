@@ -2,14 +2,24 @@ import { createClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_KEY!
-
-// Client con privilegi admin per insert
-const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey)
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 
 export async function POST(request: NextRequest) {
   try {
-    // Nota: per ora l'API è aperta. In futuro aggiungere autenticazione utente.
+    const token = request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
+    if (!token) {
+      return NextResponse.json({ error: 'Accesso richiesto' }, { status: 401 })
+    }
+
+    // Client con i permessi dell'utente, non da admin: valgono le regole di accesso del database
+    const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    })
+    const { error: authError } = await supabase.auth.getUser(token)
+    if (authError) {
+      return NextResponse.json({ error: 'Sessione scaduta: esci e accedi di nuovo' }, { status: 401 })
+    }
 
     // Leggi le transazioni dal body
     const transactions = await request.json()
@@ -24,7 +34,7 @@ export async function POST(request: NextRequest) {
     console.log(`📥 Ricevute ${transactions.length} transazioni da importare`)
 
     // 1. Fetch di tutte le regole di categorizzazione
-    const { data: rules } = await supabaseAdmin
+    const { data: rules } = await supabase
       .from('merchant_rules')
       .select('merchant_pattern, category_id')
 
@@ -48,7 +58,7 @@ export async function POST(request: NextRequest) {
     console.log(`🧠 Applicate regole automatiche prima dell'import`)
 
     // Insert con upsert per evitare duplicati
-    const { data, error } = await supabaseAdmin
+    const { data, error } = await supabase
       .from('transactions')
       .upsert(categorizedTransactions, {
         onConflict: 'revolut_id',

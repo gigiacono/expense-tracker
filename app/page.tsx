@@ -15,6 +15,7 @@ import TransactionItem from './components/TransactionItem'
 import AddTransactionModal from './components/AddTransactionModal'
 import BulkCategoryModal from './components/BulkCategoryModal'
 import StatsView from './components/StatsView'
+import AccessSettings from './components/AccessSettings'
 
 // Legacy Components (kept for Account/Settings tab)
 import CategoryManager from './components/CategoryManager'
@@ -424,6 +425,8 @@ export default function Home() {
           onTransactionsUpdated={fetchData}
         />
       </section>
+
+      <AccessSettings />
 
       {/* Danger Zone */}
       <section className="bg-red-900/10 rounded-2xl p-6 border border-red-900/30">
