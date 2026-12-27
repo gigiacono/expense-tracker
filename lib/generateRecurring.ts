@@ -1,4 +1,5 @@
 import { SupabaseClient } from '@supabase/supabase-js'
+import { similarName } from './revolutSync'
 import { Transaction } from './types'
 
 /**
@@ -61,7 +62,9 @@ export async function ensureRecurringTransactions(
       const sameDesc = t.description.toLowerCase().trim() === template.description.toLowerCase().trim()
       const sameAmount = Math.abs(t.amount) === Math.abs(template.amount)
       const sameType = t.type === template.type
-      return sameDesc && sameAmount && sameType
+      // Se l'addebito è già arrivato da Revolut, il nome può essere scritto in modo diverso
+      const fromBank = !!t.revolut_id?.startsWith('eb_') && similarName(t.description, template.description)
+      return (sameDesc || fromBank) && sameAmount && sameType
     })
 
     if (!alreadyExists) {

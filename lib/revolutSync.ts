@@ -18,14 +18,14 @@ export type BankTransaction = {
   remittance_information?: string[] | null
 }
 
-type ExistingTransaction = Pick<Transaction, 'id' | 'revolut_id' | 'date' | 'description' | 'amount' | 'type'>
-type Match = { transaction: ParsedTransaction; existing: ExistingTransaction }
+export type ExistingTransaction = Pick<Transaction, 'id' | 'revolut_id' | 'date' | 'description' | 'amount' | 'type'>
+export type Match = { transaction: ParsedTransaction; existing: ExistingTransaction }
 
 export type SyncPlan = {
   toImport: ParsedTransaction[]
   duplicates: Match[] // già nell'app: da saltare
   doubtful: Match[] // forse già nell'app: decide l'utente
-  alreadySynced: number
+  alreadySynced: ParsedTransaction[] // già inseriti da qui
   skipped: { pending: number; empty: number; internal: number }
 }
 
@@ -45,7 +45,7 @@ const COMMON_WORDS = new Set([
 
 const words = (s: string) => normalize(s).split(/[^a-z0-9]+/).filter(w => w.length >= 2 && !COMMON_WORDS.has(w))
 
-function similarName(a: string, b: string): boolean {
+export function similarName(a: string, b: string): boolean {
   const wordsA = words(a)
   const wordsB = words(b)
   if (wordsA.some(w => /[a-z]/.test(w) && wordsB.includes(w))) return true
@@ -78,12 +78,43 @@ function isInternal(t: BankTransaction, description: string): boolean {
   return sameName(t.debtor?.name, t.creditor?.name) || isExcludedTransaction(description, code)
 }
 
-export function planSync(bank: BankTransaction[], existing: ExistingTransaction[]): SyncPlan {
+/**
+ * Abbina movimenti e righe dell'app che sembrano la stessa spesa.
+ * Ogni riga può corrispondere a un solo movimento: due caffè uguali restano due spese.
+ */
+export function matchTransactions(
+  candidates: ParsedTransaction[],
+  available: ExistingTransaction[],
+): (Match & { similar: boolean })[] {
+  const pairs = candidates.flatMap(transaction => available.flatMap(e => {
+    if (e.type !== transaction.type || cents(e.amount) !== cents(transaction.amount)) return []
+    const days = Math.abs(dayNumber(e.date) - dayNumber(transaction.date))
+    const similar = similarName(e.description, transaction.description)
+    return days <= (similar ? SAME_NAME_DAYS : OTHER_NAME_DAYS) ? [{ transaction, existing: e, similar, days }] : []
+  })).sort((a, b) => Number(b.similar) - Number(a.similar) || a.days - b.days)
+
+  const matched = new Set<ParsedTransaction>()
+  const used = new Set<string>()
+  return pairs.filter(({ transaction, existing: e }) => {
+    if (matched.has(transaction) || used.has(e.id)) return false
+    matched.add(transaction)
+    used.add(e.id)
+    return true
+  })
+}
+
+/** `decided`: movimenti già valutati nei giorni scorsi, con la riga dell'app a cui corrispondono. */
+export function planSync(
+  bank: BankTransaction[],
+  existing: ExistingTransaction[],
+  decided: { id: string; transaction_id: string | null }[] = [],
+): SyncPlan {
   const plan: SyncPlan = {
-    toImport: [], duplicates: [], doubtful: [], alreadySynced: 0,
+    toImport: [], duplicates: [], doubtful: [], alreadySynced: [],
     skipped: { pending: 0, empty: 0, internal: 0 },
   }
-  const knownIds = new Set(existing.map(t => t.revolut_id))
+  const inApp = new Set(existing.map(t => t.revolut_id))
+  const seen = new Set(decided.map(d => d.id))
   const candidates: ParsedTransaction[] = []
 
   for (const t of bank) {
@@ -94,33 +125,24 @@ export function planSync(bank: BankTransaction[], existing: ExistingTransaction[
     const description = describe(t)
     if (isInternal(t, description)) { plan.skipped.internal++; continue }
     const revolut_id = `eb_${t.entry_reference}`
-    if (knownIds.has(revolut_id)) { plan.alreadySynced++; continue }
-    knownIds.add(revolut_id)
-    candidates.push({
+    if (seen.has(revolut_id)) continue
+    seen.add(revolut_id)
+    const transaction: ParsedTransaction = {
       date, description, amount, revolut_id,
       currency: t.transaction_amount.currency,
       type: t.credit_debit_indicator === 'DBIT' ? 'expense' : 'income',
-    })
+    }
+    if (inApp.has(revolut_id)) plan.alreadySynced.push(transaction)
+    else candidates.push(transaction)
   }
 
-  // Ogni riga dell'app può corrispondere a un solo movimento: due caffè uguali restano due spese.
-  // Le righe già sincronizzate hanno un loro movimento e non possono spiegarne un altro.
-  const available = existing.filter(e => !e.revolut_id?.startsWith('eb_'))
-  const pairs = candidates.flatMap(transaction => available.flatMap(e => {
-    if (e.type !== transaction.type || cents(e.amount) !== cents(transaction.amount)) return []
-    const days = Math.abs(dayNumber(e.date) - dayNumber(transaction.date))
-    const similar = similarName(e.description, transaction.description)
-    return days <= (similar ? SAME_NAME_DAYS : OTHER_NAME_DAYS) ? [{ transaction, existing: e, similar, days }] : []
-  })).sort((a, b) => Number(b.similar) - Number(a.similar) || a.days - b.days)
-
-  const matched = new Set<ParsedTransaction>()
-  const used = new Set<string>()
-  for (const { transaction, existing: e, similar } of pairs) {
-    if (matched.has(transaction) || used.has(e.id)) continue
-    matched.add(transaction)
-    used.add(e.id)
+  // Le righe già abbinate a un movimento non possono spiegarne un altro
+  const taken = new Set(decided.map(d => d.transaction_id))
+  const matches = matchTransactions(candidates, existing.filter(e => !e.revolut_id?.startsWith('eb_') && !taken.has(e.id)))
+  for (const { transaction, existing: e, similar } of matches) {
     plan[similar ? 'duplicates' : 'doubtful'].push({ transaction, existing: e })
   }
+  const matched = new Set(matches.map(m => m.transaction))
   plan.toImport = candidates.filter(t => !matched.has(t))
   return plan
 }

@@ -16,6 +16,7 @@ import AddTransactionModal from './components/AddTransactionModal'
 import BulkCategoryModal from './components/BulkCategoryModal'
 import StatsView from './components/StatsView'
 import AccessSettings from './components/AccessSettings'
+import RevolutCard, { RevolutNotice, fetchRevolutState, revolutNotice, type RevolutState } from './components/RevolutCard'
 
 // Legacy Components (kept for Account/Settings tab)
 import CategoryManager from './components/CategoryManager'
@@ -64,6 +65,8 @@ export default function Home() {
   const [budgetConfigs, setBudgetConfigs] = useState<BudgetConfig[]>([])
   const [categoryMappings, setCategoryMappings] = useState<CategoryMacroMapping[]>([])
 
+  const [revolut, setRevolut] = useState<RevolutState | null>(null)
+
   // Edit State
   const [transactionToEdit, setTransactionToEdit] = useState<Transaction | null>(null)
 
@@ -73,16 +76,18 @@ export default function Home() {
   // Fetch Logic
   const fetchData = useCallback(async () => {
     try {
-      const [allTransactions, catsRes, rulesRes, balRes, budgetRes, mappingRes] = await Promise.all([
+      const [allTransactions, catsRes, rulesRes, balRes, budgetRes, mappingRes, revolutState] = await Promise.all([
         fetchAllTransactions(),
         supabase.from('categories').select('*').order('name'),
         supabase.from('merchant_rules').select('*'),
         supabase.from('monthly_balances').select('*'),
         supabase.from('budget_config').select('*'),
-        supabase.from('category_macro_mapping').select('*')
+        supabase.from('category_macro_mapping').select('*'),
+        fetchRevolutState()
       ])
 
       setTransactions(allTransactions)
+      setRevolut(revolutState)
 
       // Genera transazioni ricorrenti mancanti per il mese corrente
       const generated = await ensureRecurringTransactions(allTransactions, supabase)
@@ -132,6 +137,8 @@ export default function Home() {
 
   const currentBalance = totalIncome - totalExpense
 
+  const notice = revolut && revolutNotice(revolut)
+
   // --- Views ---
 
   const renderHome = () => (
@@ -150,6 +157,8 @@ export default function Home() {
           </button>
         </div>
       </header>
+
+      {notice && <RevolutNotice text={notice} onClick={() => { setActiveTab('account'); window.scrollTo(0, 0) }} />}
 
       <SpendingCard
         balance={currentBalance}
@@ -383,6 +392,8 @@ export default function Home() {
           <p className="text-slate-400 text-sm">Account Premium</p>
         </div>
       </header>
+
+      {revolut && <RevolutCard state={revolut} onUpdate={fetchData} />}
 
       {/* Trend Chart */}
       <section className="mb-6">
