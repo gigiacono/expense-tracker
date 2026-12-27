@@ -1,24 +1,34 @@
-import { createClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
+import { categoryFor } from '@/lib/categorize'
+import type { ParsedTransaction } from '@/lib/importRules'
+import { matchTransactions } from '@/lib/revolutSync'
+import { userClient } from '@/lib/server/auth'
+import { fetchDecided, fetchExisting } from '@/lib/server/revolut'
+import type { SupabaseClient } from '@supabase/supabase-js'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+/** Toglie dal file le spese già arrivate in automatico da Revolut, che hanno un ID diverso. */
+async function withoutSynced(supabase: SupabaseClient, rows: ParsedTransaction[]): Promise<ParsedTransaction[]> {
+  if (!rows.length) return rows
+  const first = Math.min(...rows.map(t => Date.parse(t.date)))
+  const [existing, decided] = await Promise.all([
+    fetchExisting(supabase, new Date(first - 10 * 86_400_000).toISOString().slice(0, 10)),
+    fetchDecided(supabase).catch(() => []), // la sincronizzazione può non essere ancora configurata
+  ])
+  const inApp = new Set(existing.map(t => t.revolut_id))
+  const inFile = new Set(rows.map(t => t.revolut_id))
+  const matchedByBank = new Set(decided.map(d => d.transaction_id))
+  const synced = existing.filter(t =>
+    t.revolut_id?.startsWith('eb_') || (matchedByBank.has(t.id) && !inFile.has(t.revolut_id ?? '')))
+  const repeated = new Set(matchTransactions(rows.filter(t => !inApp.has(t.revolut_id)), synced).map(m => m.transaction))
+  return rows.filter(t => !repeated.has(t))
+}
 
 export async function POST(request: NextRequest) {
   try {
-    const token = request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
-    if (!token) {
-      return NextResponse.json({ error: 'Accesso richiesto' }, { status: 401 })
-    }
-
     // Client con i permessi dell'utente, non da admin: valgono le regole di accesso del database
-    const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-      global: { headers: { Authorization: `Bearer ${token}` } },
-    })
-    const { error: authError } = await supabase.auth.getUser(token)
-    if (authError) {
-      return NextResponse.json({ error: 'Sessione scaduta: esci e accedi di nuovo' }, { status: 401 })
+    const supabase = await userClient(request)
+    if (!supabase) {
+      return NextResponse.json({ error: 'Accesso richiesto: esci e accedi di nuovo' }, { status: 401 })
     }
 
     // Leggi le transazioni dal body
@@ -38,22 +48,11 @@ export async function POST(request: NextRequest) {
       .from('merchant_rules')
       .select('merchant_pattern, category_id')
 
-    // 2. Applica le regole alle transazioni
-    const categorizedTransactions = transactions.map((t: any) => {
-      // Se ha già una categoria (es. manuale), mantienila
-      if (t.category_id) return t
-
-      // Cerca una regola che matcha
-      const rule = rules?.find(r =>
-        t.description && t.description.toUpperCase().includes(r.merchant_pattern.toUpperCase())
-      )
-
-      if (rule) {
-        return { ...t, category_id: rule.category_id }
-      }
-
-      return t
-    })
+    // 2. Applica le regole alle transazioni, mantenendo la categoria se c'è già
+    const categorizedTransactions = (await withoutSynced(supabase, transactions)).map(t => ({
+      ...t,
+      category_id: (t as { category_id?: string }).category_id || categoryFor(t.description ?? '', rules),
+    }))
 
     console.log(`🧠 Applicate regole automatiche prima dell'import`)
 
