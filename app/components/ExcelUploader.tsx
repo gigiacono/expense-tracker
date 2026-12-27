@@ -4,6 +4,7 @@ import { useState, useCallback } from 'react'
 import * as XLSX from 'xlsx'
 import { Category, RevolutTransaction } from '@/lib/types'
 import { ParsedTransaction, isExcludedTransaction } from '@/lib/importRules'
+import { supabase } from '@/lib/supabase'
 import { extractPdfPages, parseRevolutStatement } from '@/lib/revolutPdf'
 
 type ExcelUploaderProps = {
@@ -63,11 +64,10 @@ export default function ExcelUploader({ categories, onImportComplete }: ExcelUpl
                 // Mappa al nostro formato - supporta sia colonne in italiano che inglese
                 const transactions: ParsedTransaction[] = jsonData
                     .filter(row => {
-                        // Controlla State in inglese o italiano (COMPLETED/COMPLETATO/PENDING/IN SOSPESO)
+                        // Solo transazioni confermate: quelle in sospeso possono cambiare data e verrebbero duplicate
                         const state = (row.State || row.Stato || '').toString().toUpperCase().trim()
                         const hasAmount = row.Amount !== undefined || row.Importo !== undefined
                         const isCompleted = state === 'COMPLETED' || state === 'COMPLETATO'
-                        const isPending = state === 'PENDING' || state === 'IN SOSPESO'
 
                         // FILTRO ESCLUSIONI RICHIESTE DALL'UTENTE (interessi, spostamenti interni, ATM)
                         const description = row.Description || row.Descrizione || ''
@@ -79,7 +79,7 @@ export default function ExcelUploader({ categories, onImportComplete }: ExcelUpl
                         }
 
                         // console.log(`🔍 Riga: state="${state}", hasAmount=${hasAmount}, isCompleted=${isCompleted}`)
-                        return (isCompleted || isPending) && hasAmount
+                        return isCompleted && hasAmount
                     })
                     .map((row) => {
                         // Supporta sia nomi inglesi che italiani
@@ -118,7 +118,7 @@ export default function ExcelUploader({ categories, onImportComplete }: ExcelUpl
                 console.log('✅ Transazioni valide:', transactions.length)
 
                 if (transactions.length === 0) {
-                    setError(`Nessuna transazione valida trovata. Verifica che il file contenga transazioni con stato COMPLETATO o IN SOSPESO. Righe totali nel file: ${jsonData.length}`)
+                    setError(`Nessuna transazione valida trovata. Verifica che il file contenga transazioni con stato COMPLETATO (quelle in sospeso vanno importate dopo la conferma). Righe totali nel file: ${jsonData.length}`)
                 }
 
                 setParsedData(transactions)
@@ -212,11 +212,12 @@ export default function ExcelUploader({ categories, onImportComplete }: ExcelUpl
         setError(null)
 
         try {
+            const { data: { session } } = await supabase.auth.getSession()
             const response = await fetch('/api/import', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'x-api-key': 'test-key-123'
+                    Authorization: `Bearer ${session?.access_token ?? ''}`
                 },
                 body: JSON.stringify(parsedData)
             })
